@@ -11,13 +11,12 @@ def home():
     return "Bot is running"
 
 TELEGRAM_TOKEN = os.getenv("BOT_TOKEN", "")
-# صلحنا ترتيب التوكن: FINNHUB_API_KEY اول شي
-FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "") or os.getenv("MARKETDATA_TOKEN", "") or os.getenv("FINNHUB_TOKEN", "")
+API_TOKEN = os.getenv("MARKETDATA_TOKEN", "") or os.getenv("FINNHUB_API_KEY", "")
 LAST_CHAT_ID = 0
 
 print("BOT_TOKEN found:", bool(TELEGRAM_TOKEN))
-print("FINNHUB found:", bool(FINNHUB_API_KEY))
-print("FINNHUB key start:", FINNHUB_API_KEY[:4] if FINNHUB_API_KEY else "EMPTY")
+print("MARKETDATA found:", bool(API_TOKEN))
+print("MARKETDATA key start:", API_TOKEN[:4] if API_TOKEN else "EMPTY")
 
 COMPANIES = [
     "AAPL","NVDA","AMD","INTC","MU","QCOM","CRM","UBER","ABNB","SHOP",
@@ -35,18 +34,16 @@ def send_telegram(chat_id, text):
     except Exception as e:
         print("send error:", e)
 
-def send_to_me(text):
-    global LAST_CHAT_ID
-    if LAST_CHAT_ID:
-        send_telegram(LAST_CHAT_ID, text)
-
 def get_quote(symbol):
     try:
-        url = f"https://finnhub.io/api/v1/quote?symbol={symbol}&token={FINNHUB_API_KEY}"
+        url = f"https://api.marketdata.app/v1/stocks/quotes/{symbol}/?token={API_TOKEN}"
         r = requests.get(url, timeout=10).json()
-        # طباعة عشان نشوف رد Finnhub في Logs
         print(f"QUOTE {symbol}: {r}")
-        return r
+        if r.get("s") != "ok":
+            return {}
+        price = r.get("last", 0) or r.get("close", 0) or 0
+        prev = r.get("previousClose", 0) or r.get("prevClose", 0) or 0
+        return {"c": price, "pc": prev, "v": r.get("volume", 0)}
     except Exception as e:
         print("price error:", e)
         return {}
@@ -54,7 +51,7 @@ def get_quote(symbol):
 def get_candle(symbol):
     try:
         now = int(time.time())
-        url = f"https://finnhub.io/api/v1/stock/candle?symbol={symbol}&resolution=D&from={now-7*86400}&to={now}&token={FINNHUB_API_KEY}"
+        url = f"https://api.marketdata.app/v1/stocks/candles/D/{symbol}/?from={now-7*86400}&to={now}&token={API_TOKEN}"
         r = requests.get(url, timeout=10).json()
         if r.get("s") == "ok" and len(r.get("v", [])) >= 2:
             return r
@@ -65,7 +62,7 @@ def get_candle(symbol):
 def get_intraday(symbol):
     try:
         now = int(time.time())
-        url = f"https://finnhub.io/api/v1/stock/candle?symbol={symbol}&resolution=5&from={now-86400}&to={now}&token={FINNHUB_API_KEY}"
+        url = f"https://api.marketdata.app/v1/stocks/candles/5/{symbol}/?from={now-86400}&to={now}&token={API_TOKEN}"
         r = requests.get(url, timeout=10).json()
         if r.get("s") == "ok" and len(r.get("l", [])) >= 2:
             return r
@@ -165,7 +162,7 @@ def poll_telegram():
                         spy = get_quote("SPY").get("c", 0)
                         qqq = get_quote("QQQ").get("c", 0)
                         if spy == 0 and qqq == 0:
-                            send_telegram(chat, "❌ ما وصلت أسعار من Finnhub\nتأكد من FINNHUB_API_KEY في Render")
+                            send_telegram(chat, "❌ ما وصلت أسعار من MarketData\nتأكد من MARKETDATA_TOKEN في Render")
                         else:
                             send_telegram(chat, f"📊 الأسعار:\nSPY: ${spy}\nQQQ: ${qqq}")
                     elif text == "/scan":
@@ -174,36 +171,5 @@ def poll_telegram():
                         if result == "CLOSED":
                             send_telegram(chat, "⏰ السوق مقفل الحين")
                         elif result == "API_FAIL":
-                            send_telegram(chat, "❌ ما وصلت أسعار من Finnhub\nتأكد من FINNHUB_API_KEY في Render")
-                        elif result:
-                            send_telegram(chat, result)
-                        else:
-                            send_telegram(chat, "✅ فحصت، ما فيه فرص الحين")
-                    elif text == "/price":
-                        spy = get_quote("SPY").get("c", 0)
-                        qqq = get_quote("QQQ").get("c", 0)
-                        if spy == 0 and qqq == 0:
-                            send_telegram(chat, "❌ ما وصلت أسعار من Finnhub")
-                        else:
-                            send_telegram(chat, f"📊 الأسعار:\nSPY: ${spy}\nQQQ: ${qqq}")
-        except Exception as e:
-            print("poll error:", e)
-            time.sleep(5)
-
-def alerts_loop():
-    while True:
-        time.sleep(600)
-        if LAST_CHAT_ID and is_market_time():
-            try:
-                result = scan_market()
-                if result and result not in ["CLOSED", "API_FAIL"]:
-                    send_to_me("⏰ فحص تلقائي:\n" + result)
-            except Exception as e:
-                print(e)
-
-if __name__ == "__main__":
-    print("Bot started...")
-    threading.Thread(target=poll_telegram, daemon=True).start()
-    threading.Thread(target=alerts_loop, daemon=True).start()
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+                            send_telegram(chat, "❌ ما وصلت أسعار من MarketData\nتأكد من MARKETDATA_TOKEN في Render")
+                        elif result
