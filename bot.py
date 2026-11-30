@@ -172,4 +172,16 @@ def poll_telegram():
                             send_telegram(chat, "⏰ السوق مقفل الحين")
                         elif result == "API_FAIL":
                             send_telegram(chat, "❌ ما وصلت أسعار من MarketData\nتأكد من MARKETDATA_TOKEN في Render")
-                        elif result
+                        elif result is None:
+                            send_telegram(chat, "📊 ما فيه فرص الحين حسب الشروط (50$ - 200$)")
+                        else:
+                            send_telegram(chat, result)
+        except Exception as e:
+            print("poll error:", e)
+        time.sleep(2)
+
+threading.Thread(target=poll_telegram, daemon=True).start()
+
+if __name__ == "__main__":
+    port = int(os.getenv("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
