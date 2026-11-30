@@ -147,7 +147,7 @@ def scan_market():
         if price == 0 or prev == 0:
             failed += 1
             continue
-        if not (50 <= price <= 200):
+        if not (30 <= price <= 200):
             continue
         change = (price - prev) / prev * 100
         candle = get_candle(sym)
@@ -155,20 +155,24 @@ def scan_market():
         liquidity = 0
         if candle:
             vols = candle.get("v", [])
-            if len(vols) >= 2 and vols[-2] > 0:
-                vol_ratio = vols[-1] / vols[-2]
             if vols:
+                # الحجم: حجم اليوم ضد متوسط آخر 5 أيام
+                if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
+                    avg_vol = sum(vols[-6:-1]) / 5
+                    vol_ratio = vols[-1] / avg_vol
+                elif len(vols) >= 2 and vols[-2] > 0:
+                    vol_ratio = vols[-1] / vols[-2]
                 liquidity = price * vols[-1]
-        if liquidity < 10000000:
+        if liquidity < 2000000:
             continue
-        if vol_ratio >= 1.5 and change > 0:
+        if vol_ratio >= 1.0 and change > 0:
             target = round(price * 1.04, 2)
             stop = round(price * 0.97, 2)
             strong.append(f"🔥 {sym}\nالسعر: ${price}\nالتغير: +{round(change,2)}% | الحجم: {round(vol_ratio,2)}x\n🎯 الهدف: ${target}\n🛑 الوقف: ${stop}")
-        elif vol_ratio >= 1.2 and change > 0:
+        elif vol_ratio >= 0.6 and change > -2:
             target = round(price * 1.025, 2)
             stop = round(price * 0.98, 2)
-            medium.append(f"⚡ {sym}\nالسعر: ${price}\nالتغير: +{round(change,2)}% | الحجم: {round(vol_ratio,2)}x\n🎯 الهدف: ${target}\n🛑 الوقف: ${stop}")
+            medium.append(f"⚡ {sym}\nالسعر: ${price}\nالتغير: {round(change,2)}% | الحجم: {round(vol_ratio,2)}x\n🎯 الهدف: ${target}\n🛑 الوقف: ${stop}")
         else:
             intra = get_intraday(sym)
             support = 0
@@ -181,16 +185,16 @@ def scan_market():
                         touches = sum(1 for l in lows if abs(l - support) / support <= 0.005)
             if support > 0:
                 dist = (price - support) / support * 100
-                if touches >= 2 and 0 <= dist <= 2 and change > 0.3 and vol_ratio >= 1.2:
+                if touches >= 2 and 0 <= dist <= 3 and vol_ratio >= 0.5:
                     target = round(price * 1.03, 2)
                     stop = round(support * 0.99, 2)
-                    rebound.append(f"🔄 {sym}\nالسعر: ${price}\nالدعم اليومي: ${round(support,2)} | بعده: {round(dist,2)}% | لمسه: {touches} مرات اليوم\nالتغير: +{round(change,2)}% | الحجم: {round(vol_ratio,2)}x\n🎯 الهدف: ${target}\n🛑 الوقف: ${stop} (تحت الدعم)")
+                    rebound.append(f"🔄 {sym}\nالسعر: ${price}\nالدعم اليومي: ${round(support,2)} | بعده: {round(dist,2)}% | لمسه: {touches} مرات اليوم\nالتغير: {round(change,2)}% | الحجم: {round(vol_ratio,2)}x\n🎯 الهدف: ${target}\n🛑 الوقف: ${stop} (تحت الدعم)")
         time.sleep(0.2)
     if failed >= 35:
         return "API_FAIL"
     if not strong and not medium and not rebound:
         return None
-    msg = "📊 فحص السوق الأمريكي (50$ - 200$):\n\n"
+    msg = "📊 فحص السوق الأمريكي (30$ - 200$):\n\n"
     if strong:
         msg += "🔥 فرص قوية:\n" + "\n\n".join(strong) + "\n\n"
     if medium:
@@ -234,7 +238,7 @@ def poll_telegram():
                         elif result == "API_FAIL":
                             send_telegram(chat, "❌ ما وصلت أسعار من الاثنين")
                         elif result is None:
-                            send_telegram(chat, "📊 ما فيه فرص الحين حسب الشروط (50$ - 200$)")
+                            send_telegram(chat, "📊 ما فيه فرص الحين حسب الشروط (30$ - 200$)")
                         else:
                             send_telegram(chat, result)
         except Exception as e:
