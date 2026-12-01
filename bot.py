@@ -19,10 +19,10 @@ print("BOT_TOKEN found:", bool(TELEGRAM_TOKEN))
 print("MARKETDATA_TOKEN found:", bool(MARKETDATA_TOKEN))
 
 COMPANIES = [
-    "AAPL","NVDA","AMD","INTC","MU","QCOM","CRM","UBER","ABNB","SHOP",
-    "SQ","PYPL","COIN","HOOD","PLTR","SOFI","NIO","RIVN","F","GM",
-    "BAC","C","WFC","XOM","PFE","BA","DAL","UAL","AAL","LUV",
-    "M","BBY","TGT","MRNA","MARA","RIOT","LCID","CVX","AVGO","MSFT"
+    "NVDA","INTC","QCOM","CRM","UBER","ABNB","SHOP","SQ","PYPL","COIN",
+    "HOOD","PLTR","GM","BAC","C","WFC","XOM","BA","DAL","UAL",
+    "LUV","BBY","TGT","RDDT","ASTS","IONQ","OKLO","HIMS","DKNG","AFRM",
+    "UPST","U","RBLX","DDOG","NET","TOST","CELH","BROS","ONON","ELF"
 ]
 
 ACTIVE_TRADES = {}
@@ -33,11 +33,9 @@ def send_telegram(chat_id, text):
         return
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-        # تيليجرام يرفض الرسالة فوق 4096 حرف، نقصصها
         if len(text) <= 4000:
             requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=10)
         else:
-            # نقصص على أساس الأسطر عشان ما نقطع سطر بالنص
             chunk = ""
             for line in text.split("\n"):
                 if len(chunk) + len(line) + 1 > 4000:
@@ -167,7 +165,7 @@ def register_trade(sym, price, target1, target2, stop, typ, chat_id):
 
 def debug_scan(chat_id):
     lines = []
-    strong_n = medium_n = 0
+    strong_n = medium_n = rebound_n = 0
     for sym in COMPANIES:
         q = get_quote(sym)
         price = q.get("c", 0)
@@ -183,15 +181,15 @@ def debug_scan(chat_id):
         if candle:
             vols = candle.get("v", [])
             if vols:
+                # الحجم زي ما هو، بدون تعديل
                 if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
                     avg_vol = sum(vols[-6:-1]) / 5
                     vol_ratio = vols[-1] / avg_vol
                 elif len(vols) >= 2 and vols[-2] > 0:
                     vol_ratio = vols[-1] / vols[-2]
                 liquidity = price * vols[-1]
-        reason = ""
         if not (30 <= price <= 200):
-            reason = f"سعر خارج النطاق ${price}"
+            reason = f"سعر خارج النطاق ${round(price,2)}"
         elif liquidity < 2000000:
             reason = f"سيولة ضعيفة {round(liquidity)}"
         elif vol_ratio >= 1.0 and change > 0:
@@ -201,10 +199,25 @@ def debug_scan(chat_id):
             reason = "✅ متوسطة"
             medium_n += 1
         else:
-            reason = f"مرفوض: تغير {round(change,2)}% حجم {round(vol_ratio,2)}x"
-        lines.append(f"{sym}: ${price} | تغير {round(change,2)}% | حجم {round(vol_ratio,2)}x | سيولة {round(liquidity)} | {reason} | شموع {len(vols)}")
+            intra = get_intraday(sym)
+            support = 0
+            touches = 0
+            dist = 999
+            if intra:
+                lows = intra.get("l", [])
+                if lows:
+                    support = min(lows)
+                    if support > 0:
+                        touches = sum(1 for l in lows if abs(l - support) / support <= 0.005)
+                        dist = (price - support) / support * 100
+            if support > 0 and 2 <= touches <= 5 and 0 <= dist <= 3 and vol_ratio >= 0.5:
+                reason = f"✅ ارتداد دعم ${round(support,2)} لمسه {touches} بعده {round(dist,2)}%"
+                rebound_n += 1
+            else:
+                reason = f"مرفوض: تغير {round(change,2)}% حجم {round(vol_ratio,2)}x دعم ${round(support,2)} لمسه {touches} بعده {round(dist,2)}%"
+        lines.append(f"{sym}: ${round(price,2)} | تغير {round(change,2)}% | حجم {round(vol_ratio,2)}x | {reason}")
         time.sleep(0.1)
-    msg = f"🔍 تشخيص - فحص 40 شركة:\nقوية: {strong_n} | متوسطة: {medium_n}\n\n" + "\n".join(lines[:40])
+    msg = f"🔍 تشخيص - فحص 40 شركة:\nقوية: {strong_n} | متوسطة: {medium_n} | ارتداد: {rebound_n}\n\n" + "\n".join(lines[:40])
     return msg
 
 def scan_market(chat_id=0):
@@ -230,6 +243,7 @@ def scan_market(chat_id=0):
         if candle:
             vols = candle.get("v", [])
             if vols:
+                # الحجم زي ما هو، بدون تعديل
                 if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
                     avg_vol = sum(vols[-6:-1]) / 5
                     vol_ratio = vols[-1] / avg_vol
