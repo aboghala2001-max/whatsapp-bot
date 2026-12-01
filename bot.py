@@ -151,6 +151,48 @@ def register_trade(sym, price, target1, target2, stop, typ, chat_id):
     print(f"TRACKING {sym} entry {price} TP1 {target1} TP2 {target2} stop {stop}")
     return True
 
+def debug_scan(chat_id):
+    lines = []
+    strong_n = medium_n = 0
+    for sym in COMPANIES:
+        q = get_quote(sym)
+        price = q.get("c", 0)
+        prev = q.get("pc", 0)
+        if price == 0 or prev == 0:
+            lines.append(f"{sym}: ❌ ما وصل سعر")
+            continue
+        change = (price - prev) / prev * 100
+        candle = get_candle(sym)
+        vol_ratio = 1.0
+        liquidity = 0
+        vols = []
+        if candle:
+            vols = candle.get("v", [])
+            if vols:
+                if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
+                    avg_vol = sum(vols[-6:-1]) / 5
+                    vol_ratio = vols[-1] / avg_vol
+                elif len(vols) >= 2 and vols[-2] > 0:
+                    vol_ratio = vols[-1] / vols[-2]
+                liquidity = price * vols[-1]
+        reason = ""
+        if not (30 <= price <= 200):
+            reason = f"سعر خارج النطاق ${price}"
+        elif liquidity < 2000000:
+            reason = f"سيولة ضعيفة {round(liquidity)}"
+        elif vol_ratio >= 1.0 and change > 0:
+            reason = "✅ قوية"
+            strong_n += 1
+        elif vol_ratio >= 0.6 and change > -2:
+            reason = "✅ متوسطة"
+            medium_n += 1
+        else:
+            reason = f"مرفوض: تغير {round(change,2)}% حجم {round(vol_ratio,2)}x"
+        lines.append(f"{sym}: ${price} | تغير {round(change,2)}% | حجم {round(vol_ratio,2)}x | سيولة {round(liquidity)} | {reason} | شموع {len(vols)}")
+        time.sleep(0.1)
+    msg = f"🔍 تشخيص - فحص 40 شركة:\nقوية: {strong_n} | متوسطة: {medium_n}\n\n" + "\n".join(lines[:40])
+    return msg
+
 def scan_market(chat_id=0):
     if not is_market_time():
         return "CLOSED"
@@ -316,7 +358,7 @@ def poll_telegram():
                     if LAST_CHAT_ID != chat:
                         LAST_CHAT_ID = chat
                     if text == "/start":
-                        send_telegram(chat, "✅ البوت شغال\nيفحص كل 30 دقيقة - قوية 5 / متوسطة 3 / ارتداد 5\nهدف أول 5% / هدف ثاني 10% / وقف 3%\nارسل /scan عشان تفحص الحين\nارسل /status عشان SPY و QQQ\nارسل /active عشان تشوف الفرص اللي يتابعها الحين")
+                        send_telegram(chat, "✅ البوت شغال\nيفحص كل 30 دقيقة - قوية 5 / متوسطة 3 / ارتداد 5\nهدف أول 5% / هدف ثاني 10% / وقف 3%\nارسل /scan عشان تفحص الحين\nارسل /debug عشان تشخيص\nارسل /status عشان SPY و QQQ\nارسل /active عشان تشوف الفرص اللي يتابعها الحين")
                     elif text == "/status":
                         q_spy = get_quote("SPY")
                         q_qqq = get_quote("QQQ")
@@ -339,6 +381,9 @@ def poll_telegram():
                                 stage_txt = "✅ وصل الهدف الأول - الوقف على الدخول" if t["stage"] == 1 else "⏳ بانتظار الهدف الأول"
                                 m += f"{sym} {t['type']}\nدخول: ${t['entry']} | الآن: ${cur} ({round(pnl,2)}%)\nهدف1: ${t['target1']} | هدف2: ${t['target2']} | وقف: ${t['stop']}\n{stage_txt}\n⏳ تنتهي: {t['expiry'].strftime('%d/%m %H:%M')}\n\n"
                             send_telegram(chat, m)
+                    elif text == "/debug":
+                        send_telegram(chat, "🔍 جاري تشخيص 40 شركة...")
+                        send_telegram(chat, debug_scan(chat))
                     elif text == "/scan":
                         send_telegram(chat, "🔍 جاري فحص 40 شركة...")
                         result = scan_market(chat_id=chat)
