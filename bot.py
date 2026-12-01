@@ -19,10 +19,11 @@ print("BOT_TOKEN found:", bool(TELEGRAM_TOKEN))
 print("MARKETDATA_TOKEN found:", bool(MARKETDATA_TOKEN))
 
 COMPANIES = [
-    "NVDA","INTC","QCOM","CRM","UBER","ABNB","SHOP","SQ","PYPL","COIN",
+    "NVDA","INTC","QCOM","CRM","UBER","ABNB","SHOP","PYPL","COIN",
     "HOOD","PLTR","GM","BAC","C","WFC","XOM","BA","DAL","UAL",
-    "LUV","BBY","TGT","RDDT","ASTS","IONQ","OKLO","HIMS","DKNG","AFRM",
-    "UPST","U","RBLX","DDOG","NET","TOST","CELH","BROS","ONON","ELF"
+    "LUV","BBY","TGT","RDDT","AFRM","U","RBLX","DDOG","TOST",
+    "CELH","BROS","ONON","ELF","DIS","NKE","SBUX","EA","DECK",
+    "CROX","ANF","MRVL"
 ]
 
 ACTIVE_TRADES = {}
@@ -142,6 +143,36 @@ def get_intraday(symbol):
         print(f"intraday marketdata fail {symbol}: {e}")
     return {}
 
+def calc_vol_ratio(vols):
+    if not vols or len(vols) < 2:
+        return 1.0
+    if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
+        avg_vol = sum(vols[-6:-1]) / 5
+    elif vols[-2] > 0:
+        avg_vol = vols[-2]
+    else:
+        return 1.0
+    today_vol = vols[-1]
+    if avg_vol <= 0:
+        return 1.0
+    saudi = datetime.now(timezone(timedelta(hours=3)))
+    now_mins = saudi.hour * 60 + saudi.minute
+    open_mins = 17 * 60 + 30
+    close_mins = 24 * 60
+    if now_mins < open_mins:
+        return today_vol / avg_vol
+    if now_mins >= close_mins:
+        return today_vol / avg_vol
+    elapsed = now_mins - open_mins
+    if elapsed > 390:
+        elapsed = 390
+    if elapsed < 10:
+        fraction = 10 / 390
+    else:
+        fraction = elapsed / 390
+    expected_today = today_vol / fraction
+    return expected_today / avg_vol
+
 def is_market_time():
     saudi = datetime.now(timezone(timedelta(hours=3)))
     if saudi.weekday() >= 5:
@@ -181,12 +212,7 @@ def debug_scan(chat_id):
         if candle:
             vols = candle.get("v", [])
             if vols:
-                # الحجم زي ما هو، بدون تعديل
-                if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
-                    avg_vol = sum(vols[-6:-1]) / 5
-                    vol_ratio = vols[-1] / avg_vol
-                elif len(vols) >= 2 and vols[-2] > 0:
-                    vol_ratio = vols[-1] / vols[-2]
+                vol_ratio = calc_vol_ratio(vols)
                 liquidity = price * vols[-1]
         if not (30 <= price <= 200):
             reason = f"سعر خارج النطاق ${round(price,2)}"
@@ -243,12 +269,7 @@ def scan_market(chat_id=0):
         if candle:
             vols = candle.get("v", [])
             if vols:
-                # الحجم زي ما هو، بدون تعديل
-                if len(vols) >= 6 and sum(vols[-6:-1]) > 0:
-                    avg_vol = sum(vols[-6:-1]) / 5
-                    vol_ratio = vols[-1] / avg_vol
-                elif len(vols) >= 2 and vols[-2] > 0:
-                    vol_ratio = vols[-1] / vols[-2]
+                vol_ratio = calc_vol_ratio(vols)
                 liquidity = price * vols[-1]
         if liquidity < 2000000:
             continue
