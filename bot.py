@@ -33,7 +33,21 @@ def send_telegram(chat_id, text):
         return
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-        requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=10)
+        # تيليجرام يرفض الرسالة فوق 4096 حرف، نقصصها
+        if len(text) <= 4000:
+            requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=10)
+        else:
+            # نقصص على أساس الأسطر عشان ما نقطع سطر بالنص
+            chunk = ""
+            for line in text.split("\n"):
+                if len(chunk) + len(line) + 1 > 4000:
+                    requests.post(url, json={"chat_id": chat_id, "text": chunk}, timeout=10)
+                    chunk = line + "\n"
+                    time.sleep(0.5)
+                else:
+                    chunk += line + "\n"
+            if chunk.strip():
+                requests.post(url, json={"chat_id": chat_id, "text": chunk}, timeout=10)
     except Exception as e:
         print("send error:", e)
 
@@ -382,7 +396,7 @@ def poll_telegram():
                                 m += f"{sym} {t['type']}\nدخول: ${t['entry']} | الآن: ${cur} ({round(pnl,2)}%)\nهدف1: ${t['target1']} | هدف2: ${t['target2']} | وقف: ${t['stop']}\n{stage_txt}\n⏳ تنتهي: {t['expiry'].strftime('%d/%m %H:%M')}\n\n"
                             send_telegram(chat, m)
                     elif text == "/debug":
-                        send_telegram(chat, "🔍 جاري تشخيص 40 شركة...")
+                        send_telegram(chat, "🔍 جاري تشخيص 40 شركة... بياخذ دقيقة تقريبا، انتظر")
                         send_telegram(chat, debug_scan(chat))
                     elif text == "/scan":
                         send_telegram(chat, "🔍 جاري فحص 40 شركة...")
