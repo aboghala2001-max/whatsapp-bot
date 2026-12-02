@@ -28,6 +28,12 @@ COMPANIES = [
 
 ACTIVE_TRADES = {}
 FINISHED_COUNT = {"win": 0, "loss": 0, "expired": 0}
+DAILY_SENT = {"date": "", "sent": 0}
+
+# ===== الناسداك لحاله =====
+NASDAQ_TRADE = {}
+NASDAQ_DAILY = {"date": "", "sent": 0}
+NASDAQ_FINISHED = {"win": 0, "loss": 0, "expired": 0}
 
 def send_telegram(chat_id, text):
     if not TELEGRAM_TOKEN or not chat_id:
@@ -194,6 +200,43 @@ def register_trade(sym, price, target1, target2, stop, typ, chat_id):
     print(f"TRACKING {sym} entry {price} TP1 {target1} TP2 {target2} stop {stop}")
     return True
 
+# ===== فحص الناسداك لحاله =====
+def scan_nasdaq(chat_id=0):
+    if not is_market_time():
+        return "CLOSED"
+    saudi_now = datetime.now(timezone(timedelta(hours=3)))
+    today_str = saudi_now.strftime('%Y-%m-%d')
+    if NASDAQ_DAILY["date"] != today_str:
+        NASDAQ_DAILY["date"] = today_str
+        NASDAQ_DAILY["sent"] = 0
+    if NASDAQ_DAILY["sent"] >= 1:
+        return None
+    if NASDAQ_TRADE:
+        return None
+    # الناسداك نفسه ^NDX
+    q = get_quote("^NDX")
+    price = q.get("c", 0)
+    prev = q.get("pc", 0)
+    if price == 0 or prev == 0:
+        return "API_FAIL"
+    change = (price - prev) / prev * 100
+    # شرط الناسداك: صاعد اليوم بأكثر من 0.3%
+    if change <= 0.3:
+        return None
+    target1 = round(price * 1.015, 2)
+    target2 = round(price * 1.03, 2)
+    stop = round(price * 0.99, 2)
+    NASDAQ_TRADE["NDX"] = {
+        "entry": price, "target1": target1, "target2": target2, "stop": stop,
+        "type": "ناسداك 📊",
+        "start": datetime.now(timezone(timedelta(hours=3))),
+        "expiry": get_expiry("nasdaq"), "chat_id": chat_id, "stage": 0
+    }
+    NASDAQ_DAILY["sent"] = 1
+    print(f"TRACKING NASDAQ entry {price} TP1 {target1} TP2 {target2} stop {stop}")
+    msg = f"📊 فرصة الناسداك لحالها - مو من الـ 10 فرص:\n\n🔥 الناسداك قوي\nالدخول: {round(price,2)}\nالتغير اليوم: +{round(change,2)}%\n🎯 هدف أول: {target1} (+1.5%)\n🎯 هدف ثاني: {target2} (+3%)\n🛑 الوقف: {stop} (-1%)\n⏳ المدة: 48 ساعة\n\n📌 هذي مو فرصة سهم، هذي إشارة اتجاه. تابع عقود NQ على هذي الأرقام.\n📌 عند الهدف الأول (+1.5%): نبيع نص ونحرك الوقف لسعر الدخول"
+    return msg
+
 def debug_scan(chat_id):
     lines = []
     strong_n = medium_n = rebound_n = 0
@@ -249,6 +292,19 @@ def debug_scan(chat_id):
 def scan_market(chat_id=0):
     if not is_market_time():
         return "CLOSED"
+    saudi_now = datetime.now(timezone(timedelta(hours=3)))
+    today_str = saudi_now.strftime('%Y-%m-%d')
+    if DAILY_SENT["date"] != today_str:
+        DAILY_SENT["date"] = today_str
+        DAILY_SENT["sent"] = 0
+    if DAILY_SENT["sent"] >= 10:
+        return None
+    if ACTIVE_TRADES:
+        return None
+    remaining = 10 - DAILY_SENT["sent"]
+    max_strong = min(5, remaining)
+    max_medium = min(2, remaining)
+    max_rebound = min(3, remaining)
     strong_candidates, medium_candidates, rebound_candidates = [], [], []
     failed = 0
     for sym in COMPANIES:
@@ -274,14 +330,14 @@ def scan_market(chat_id=0):
         if liquidity < 2000000:
             continue
         if vol_ratio >= 1.0 and change > 0:
-            target1 = round(price * 1.05, 2)
-            target2 = round(price * 1.10, 2)
+            target1 = round(price * 1.10, 2)
+            target2 = round(price * 1.20, 2)
             stop = round(price * 0.97, 2)
             score = change * vol_ratio
             strong_candidates.append({"sym": sym, "price": price, "change": change, "vol": vol_ratio, "t1": target1, "t2": target2, "stop": stop, "score": score})
         elif vol_ratio >= 0.6 and change > -2:
-            target1 = round(price * 1.05, 2)
-            target2 = round(price * 1.10, 2)
+            target1 = round(price * 1.10, 2)
+            target2 = round(price * 1.20, 2)
             stop = round(price * 0.97, 2)
             score = change * vol_ratio + vol_ratio
             medium_candidates.append({"sym": sym, "price": price, "change": change, "vol": vol_ratio, "t1": target1, "t2": target2, "stop": stop, "score": score})
@@ -303,44 +359,82 @@ def scan_market(chat_id=0):
                 dist = (price - support) / support * 100
                 if 2 <= touches <= 5 and 0 <= dist <= 3 and vol_ratio >= 0.5:
                     if resistance > price:
-                        target1 = round(min(resistance, price * 1.05), 2)
+                        target1 = round(min(resistance, price * 1.10), 2)
                     else:
-                        target1 = round(price * 1.05, 2)
-                    target2 = round(price * 1.10, 2)
+                        target1 = round(price * 1.10, 2)
+                    target2 = round(price * 1.20, 2)
                     stop = round(price * 0.97, 2)
                     score = vol_ratio * 10 - dist
                     rebound_candidates.append({"sym": sym, "price": price, "change": change, "vol": vol_ratio, "t1": target1, "t2": target2, "stop": stop, "score": score, "support": support, "resistance": resistance, "touches": touches, "dist": dist})
         time.sleep(0.2)
     if failed >= 35:
         return "API_FAIL"
-    strong_candidates = sorted(strong_candidates, key=lambda x: x["score"], reverse=True)[:5]
-    medium_candidates = sorted(medium_candidates, key=lambda x: x["score"], reverse=True)[:3]
-    rebound_candidates = sorted(rebound_candidates, key=lambda x: x["score"], reverse=True)[:5]
+    strong_candidates = sorted(strong_candidates, key=lambda x: x["score"], reverse=True)[:max_strong]
+    medium_candidates = sorted(medium_candidates, key=lambda x: x["score"], reverse=True)[:max_medium]
+    rebound_candidates = sorted(rebound_candidates, key=lambda x: x["score"], reverse=True)[:max_rebound]
     strong, medium, rebound = [], [], []
+    sent_now = 0
     for c in strong_candidates:
         if register_trade(c["sym"], c["price"], c["t1"], c["t2"], c["stop"], "قوية 🔥", chat_id):
-            strong.append(f"🔥 {c['sym']}\nالسعر: ${c['price']}\nالتغير: +{round(c['change'],2)}% | الحجم: {round(c['vol'],2)}x\n🎯 هدف أول: ${c['t1']} (+5%)\n🎯 هدف ثاني: ${c['t2']} (+10%)\n🛑 الوقف: ${c['stop']} (-3%)\n⏳ المدة: 48 ساعة")
+            sent_now += 1
+            strong.append(f"🔥 {c['sym']}\nالسعر: ${c['price']}\nالتغير: +{round(c['change'],2)}% | الحجم: {round(c['vol'],2)}x\n🎯 هدف أول: ${c['t1']} (+10%)\n🎯 هدف ثاني: ${c['t2']} (+20%)\n🛑 الوقف: ${c['stop']} (-3%)\n⏳ المدة: 48 ساعة")
     for c in medium_candidates:
         if register_trade(c["sym"], c["price"], c["t1"], c["t2"], c["stop"], "متوسطة ⚡", chat_id):
-            medium.append(f"⚡ {c['sym']}\nالسعر: ${c['price']}\nالتغير: {round(c['change'],2)}% | الحجم: {round(c['vol'],2)}x\n🎯 هدف أول: ${c['t1']} (+5%)\n🎯 هدف ثاني: ${c['t2']} (+10%)\n🛑 الوقف: ${c['stop']} (-3%)\n⏳ المدة: 48 ساعة")
+            sent_now += 1
+            medium.append(f"⚡ {c['sym']}\nالسعر: ${c['price']}\nالتغير: {round(c['change'],2)}% | الحجم: {round(c['vol'],2)}x\n🎯 هدف أول: ${c['t1']} (+10%)\n🎯 هدف ثاني: ${c['t2']} (+20%)\n🛑 الوقف: ${c['stop']} (-3%)\n⏳ المدة: 48 ساعة")
     for c in rebound_candidates:
         if register_trade(c["sym"], c["price"], c["t1"], c["t2"], c["stop"], "ارتداد 🔄", chat_id):
-            rebound.append(f"🔄 {c['sym']}\nالسعر: ${c['price']}\nالدعم اليومي: ${round(c['support'],2)} | بعده: {round(c['dist'],2)}% | لمسه: {c['touches']} مرات\nالمقاومة: ${round(c['resistance'],2) if c['resistance'] else 0}\nالتغير: {round(c['change'],2)}% | الحجم: {round(c['vol'],2)}x\n🎯 هدف أول: ${c['t1']}\n🎯 هدف ثاني: ${c['t2']} (+10%)\n🛑 الوقف: ${c['stop']} (-3%)\n⏳ المدة: 48 ساعة")
+            sent_now += 1
+            rebound.append(f"🔄 {c['sym']}\nالسعر: ${c['price']}\nالدعم اليومي: ${round(c['support'],2)} | بعده: {round(c['dist'],2)}% | لمسه: {c['touches']} مرات\nالمقاومة: ${round(c['resistance'],2) if c['resistance'] else 0}\nالتغير: {round(c['change'],2)}% | الحجم: {round(c['vol'],2)}x\n🎯 هدف أول: ${c['t1']}\n🎯 هدف ثاني: ${c['t2']} (+20%)\n🛑 الوقف: ${c['stop']} (-3%)\n⏳ المدة: 48 ساعة")
     if not strong and not medium and not rebound:
         return None
-    msg = "📊 فحص السوق الأمريكي (30$ - 200$) - فحص تلقائي:\n\n"
+    DAILY_SENT["sent"] += sent_now
+    msg = f"📊 فحص السوق الأمريكي (30$ - 200$) - فحص تلقائي:\nأرسلنا اليوم: {DAILY_SENT['sent']}/10\n\n"
     if strong:
         msg += "🔥 فرص قوية (أقوى 5):\n" + "\n\n".join(strong) + "\n\n"
     if medium:
-        msg += "⚡ فرص متوسطة (أقوى 3):\n" + "\n\n".join(medium) + "\n\n"
+        msg += "⚡ فرص متوسطة (أقوى 2):\n" + "\n\n".join(medium) + "\n\n"
     if rebound:
-        msg += "🔄 فرص ارتداد (أقوى 5):\n" + "\n\n".join(rebound) + "\n\n"
-    msg += "📌 عند الهدف الأول (+5%): نبيع نص ونحرك الوقف لسعر الدخول\n📌 البوت بيتابع لمدة 48 ساعة وينبهك."
+        msg += "🔄 فرص ارتداد (أقوى 3):\n" + "\n\n".join(rebound) + "\n\n"
+    msg += "📌 عند الهدف الأول (+10%): نبيع نص ونحرك الوقف لسعر الدخول\n📌 البوت بيتابع لمدة 48 ساعة وينبهك."
     return msg
 
 def check_trades():
     while True:
         try:
+            # ===== متابعة الناسداك لحاله =====
+            if NASDAQ_TRADE:
+                now = datetime.now(timezone(timedelta(hours=3)))
+                t = NASDAQ_TRADE.get("NDX")
+                if t:
+                    chat_id = t["chat_id"] or LAST_CHAT_ID
+                    q = get_quote("^NDX")
+                    price = q.get("c", 0)
+                    if price != 0:
+                        entry = t["entry"]
+                        pnl = (price - entry) / entry * 100
+                        mins = int((now - t["start"]).total_seconds() / 60)
+                        if price >= t["target2"]:
+                            NASDAQ_FINISHED["win"] += 1
+                            send_telegram(chat_id, f"✅✅ نجحت فرصة الناسداك كاملة 📊\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅\nهدف ثاني: {t['target2']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح الكلي: +{round(pnl,2)}%\nالمدة: {mins} دقيقة")
+                            NASDAQ_TRADE.clear()
+                        elif price >= t["target1"] and t["stage"] == 0:
+                            t["stage"] = 1
+                            t["stop"] = entry
+                            send_telegram(chat_id, f"🎯 وصل الهدف الأول للناسداك 📊\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا نص الكمية\n✅ حركت الوقف لسعر الدخول {entry}\n🎯 نكمل للهدف الثاني: {t['target2']} (+3%)")
+                        elif price <= t["stop"]:
+                            if t["stage"] == 1:
+                                NASDAQ_FINISHED["win"] += 1
+                                send_telegram(chat_id, f"⚖️ خرجنا متعادل من الناسداك 📊\n\nالدخول: {entry}\nوصل الهدف الأول {t['target1']} ✅ وبعنا نص\nرجع لسعر الدخول {entry} وخرجنا من النص الثاني بدون خسارة")
+                            else:
+                                NASDAQ_FINISHED["loss"] += 1
+                                send_telegram(chat_id, f"🛑 ضرب الوقف للناسداك 📊\n\nالدخول: {entry}\nالوقف: {t['stop']} 🛑 ضرب\nالسعر الآن: {round(price,2)}\nالخسارة: {round(pnl,2)}%")
+                            NASDAQ_TRADE.clear()
+                        elif now >= t["expiry"]:
+                            NASDAQ_FINISHED["expired"] += 1
+                            send_telegram(chat_id, f"⏰ انتهت مدة فرصة الناسداك 📊\n\nالدخول: {entry}\nالسعر عند الانتهاء: {round(price,2)}\nالنتيجة: {round(pnl,2)}% (ما وصل لا هدف ولا وقف)")
+                            NASDAQ_TRADE.clear()
+            # ===== متابعة الأسهم =====
             if ACTIVE_TRADES:
                 now = datetime.now(timezone(timedelta(hours=3)))
                 for sym in list(ACTIVE_TRADES.keys()):
@@ -360,11 +454,11 @@ def check_trades():
                     elif price >= t["target1"] and t["stage"] == 0:
                         t["stage"] = 1
                         t["stop"] = entry
-                        send_telegram(chat_id, f"🎯 وصل الهدف الأول {sym} {t['type']}\n\nالدخول: ${entry}\nهدف أول: ${t['target1']} ✅ وصل له\nالسعر الآن: ${price}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا نص الكمية\n✅ حركت الوقف لسعر الدخول ${entry} - الحين ما فيه خسارة\n🎯 نكمل للهدف الثاني: ${t['target2']} (+10%)\nالمدة: {mins} دقيقة")
+                        send_telegram(chat_id, f"🎯 وصل الهدف الأول {sym} {t['type']}\n\nالدخول: ${entry}\nهدف أول: ${t['target1']} ✅ وصل له\nالسعر الآن: ${price}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا نص الكمية\n✅ حركت الوقف لسعر الدخول ${entry} - الحين ما فيه خسارة\n🎯 نكمل للهدف الثاني: ${t['target2']} (+20%)\nالمدة: {mins} دقيقة")
                     elif price <= t["stop"]:
                         if t["stage"] == 1:
                             FINISHED_COUNT["win"] += 1
-                            send_telegram(chat_id, f"⚖️ خرجنا متعادل {sym} {t['type']}\n\nالدخول: ${entry}\nوصل الهدف الأول ${t['target1']} ✅ وبعنا نص\nرجع لسعر الدخول ${entry} وخرجنا من النص الثاني بدون خسارة\nالسعر الآن: ${price}\nالنتيجة: +2.5% تقريبا (نص الكمية ربحت 5%)\nالمدة: {mins} دقيقة\n\n📊 الملخص: متعادل ✅ | الناجحة: {FINISHED_COUNT['win']} | الفاشلة: {FINISHED_COUNT['loss']}")
+                            send_telegram(chat_id, f"⚖️ خرجنا متعادل {sym} {t['type']}\n\nالدخول: ${entry}\nوصل الهدف الأول ${t['target1']} ✅ وبعنا نص\nرجع لسعر الدخول ${entry} وخرجنا من النص الثاني بدون خسارة\nالسعر الآن: ${price}\nالنتيجة: +5% تقريبا (نص الكمية ربحت 10%)\nالمدة: {mins} دقيقة\n\n📊 الملخص: متعادل ✅ | الناجحة: {FINISHED_COUNT['win']} | الفاشلة: {FINISHED_COUNT['loss']}")
                         else:
                             FINISHED_COUNT["loss"] += 1
                             send_telegram(chat_id, f"🛑 ضرب الوقف {sym} {t['type']}\n\nالدخول: ${entry}\nالوقف: ${t['stop']} 🛑 ضرب\nالسعر الآن: ${price}\nالخسارة: {round(pnl,2)}%\nالمدة: {mins} دقيقة\n\n📊 الملخص: فشلت ❌ | الناجحة: {FINISHED_COUNT['win']} | الفاشلة: {FINISHED_COUNT['loss']}")
@@ -383,6 +477,11 @@ def auto_scan_loop():
             time.sleep(30 * 60)
             if LAST_CHAT_ID and is_market_time():
                 print("AUTO SCAN running...")
+                # الناسداك لحاله أولا
+                result_nasdaq = scan_nasdaq(chat_id=LAST_CHAT_ID)
+                if result_nasdaq and result_nasdaq not in ["CLOSED", "API_FAIL"]:
+                    send_telegram(LAST_CHAT_ID, result_nasdaq)
+                # بعدها الأسهم
                 result = scan_market(chat_id=LAST_CHAT_ID)
                 if result and result not in ["CLOSED", "API_FAIL"]:
                     send_telegram(LAST_CHAT_ID, result)
@@ -407,7 +506,7 @@ def poll_telegram():
                     if LAST_CHAT_ID != chat:
                         LAST_CHAT_ID = chat
                     if text == "/start":
-                        send_telegram(chat, "✅ البوت شغال\nيفحص كل 30 دقيقة - قوية 5 / متوسطة 3 / ارتداد 5\nهدف أول 5% / هدف ثاني 10% / وقف 3%\nارسل /scan عشان تفحص الحين\nارسل /debug عشان تشخيص\nارسل /status عشان SPY و QQQ\nارسل /active عشان تشوف الفرص اللي يتابعها الحين")
+                        send_telegram(chat, "✅ البوت شغال\nيفحص كل 30 دقيقة - 10 في اليوم: قوية 5 / متوسطة 2 / ارتداد 3\nهدف أول 10% / هدف ثاني 20% / وقف 3%\n+ فرصة الناسداك لحالها: هدف 1.5% / 3% / وقف 1%\nارسل /scan عشان تفحص الحين\nارسل /debug عشان تشخيص\nارسل /status عشان SPY و QQQ\nارسل /active عشان تشوف الفرص اللي يتابعها الحين\nارسل /nasdaq عشان تفحص الناسداك لحاله")
                     elif text == "/status":
                         q_spy = get_quote("SPY")
                         q_qqq = get_quote("QQQ")
@@ -418,11 +517,29 @@ def poll_telegram():
                             send_telegram(chat, "❌ ما وصلت أسعار من الاثنين")
                         else:
                             send_telegram(chat, f"📊 الأسعار (مباشر - {src}):\nSPY: ${spy}\nQQQ: ${qqq}")
+                    elif text == "/nasdaq":
+                        send_telegram(chat, "📊 جاري فحص الناسداك...")
+                        result = scan_nasdaq(chat_id=chat)
+                        if result == "CLOSED":
+                            send_telegram(chat, "⏰ السوق مقفل الحين")
+                        elif result == "API_FAIL":
+                            send_telegram(chat, "❌ ما وصل سعر الناسداك")
+                        elif result is None:
+                            send_telegram(chat, "📊 ما فيه فرصة ناسداك جديدة الحين - يا إما نازل، يا إما فيه فرصة شغالة، يا إما أرسلنا وحدة اليوم")
+                        else:
+                            send_telegram(chat, result)
                     elif text == "/active":
-                        if not ACTIVE_TRADES:
+                        if not ACTIVE_TRADES and not NASDAQ_TRADE:
                             send_telegram(chat, "📭 ما فيه فرص فعالة الحين يتابعها البوت")
                         else:
                             m = "📌 الفرص الفعالة اللي يتابعها البوت:\n\n"
+                            if NASDAQ_TRADE:
+                                t = NASDAQ_TRADE.get("NDX")
+                                if t:
+                                    q = get_quote("^NDX")
+                                    cur = q.get("c", 0)
+                                    pnl = (cur - t["entry"]) / t["entry"] * 100 if cur else 0
+                                    m += f"📊 الناسداك (لحالها)\nدخول: {t['entry']} | الآن: {round(cur,2)} ({round(pnl,2)}%)\nهدف1: {t['target1']} | هدف2: {t['target2']} | وقف: {t['stop']}\n⏳ تنتهي: {t['expiry'].strftime('%d/%m %H:%M')}\n\n"
                             for sym, t in ACTIVE_TRADES.items():
                                 q = get_quote(sym)
                                 cur = q.get("c", 0)
@@ -434,7 +551,12 @@ def poll_telegram():
                         send_telegram(chat, "🔍 جاري تشخيص 40 شركة... بياخذ دقيقة تقريبا، انتظر")
                         send_telegram(chat, debug_scan(chat))
                     elif text == "/scan":
-                        send_telegram(chat, "🔍 جاري فحص 40 شركة...")
+                        send_telegram(chat, "🔍 جاري فحص الناسداك + 40 شركة...")
+                        result_n = scan_nasdaq(chat_id=chat)
+                        if result_n == "CLOSED":
+                            send_telegram(chat, "⏰ السوق مقفل الحين")
+                        elif result_n and result_n not in ["CLOSED", "API_FAIL"]:
+                            send_telegram(chat, result_n)
                         result = scan_market(chat_id=chat)
                         if result == "CLOSED":
                             send_telegram(chat, "⏰ السوق مقفل الحين")
