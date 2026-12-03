@@ -200,7 +200,7 @@ def register_trade(sym, price, target1, target2, stop, typ, chat_id):
     print(f"TRACKING {sym} entry {price} TP1 {target1} TP2 {target2} stop {stop}")
     return True
 
-# ===== فحص الناسداك لحاله =====
+# ===== فحص الناسداك لحاله - بعد التعديل =====
 def scan_nasdaq(chat_id=0):
     if not is_market_time():
         return "CLOSED"
@@ -211,21 +211,21 @@ def scan_nasdaq(chat_id=0):
         NASDAQ_DAILY["sent"] = 0
     if NASDAQ_DAILY["sent"] >= 1:
         return None
-    if NASDAQ_TRADE:
-        return None
-    # الناسداك نفسه ^NDX
+    # تم حذف: if NASDAQ_TRADE: return None
+    # الحين يرسل فرصة ناسداك كل يوم حتى لو حق أمس ما خلصت
     q = get_quote("^NDX")
     price = q.get("c", 0)
     prev = q.get("pc", 0)
     if price == 0 or prev == 0:
         return "API_FAIL"
     change = (price - prev) / prev * 100
-    # شرط الناسداك: صاعد اليوم بأكثر من 0.3%
     if change <= 0.3:
         return None
     target1 = round(price * 1.015, 2)
     target2 = round(price * 1.03, 2)
     stop = round(price * 0.99, 2)
+    # لو فيه فرصة قديمة من أمس، نمسحها ونحط الجديدة عشان ما تتلخبط المتابعة
+    NASDAQ_TRADE.clear()
     NASDAQ_TRADE["NDX"] = {
         "entry": price, "target1": target1, "target2": target2, "stop": stop,
         "type": "ناسداك 📊",
@@ -299,8 +299,8 @@ def scan_market(chat_id=0):
         DAILY_SENT["sent"] = 0
     if DAILY_SENT["sent"] >= 10:
         return None
-    if ACTIVE_TRADES:
-        return None
+    # تم حذف: if ACTIVE_TRADES: return None
+    # الحين يرسل 10 كل يوم حتى لو فيه فرص قديمة شغالة
     remaining = 10 - DAILY_SENT["sent"]
     max_strong = min(5, remaining)
     max_medium = min(2, remaining)
@@ -402,7 +402,6 @@ def scan_market(chat_id=0):
 def check_trades():
     while True:
         try:
-            # ===== متابعة الناسداك لحاله =====
             if NASDAQ_TRADE:
                 now = datetime.now(timezone(timedelta(hours=3)))
                 t = NASDAQ_TRADE.get("NDX")
@@ -434,7 +433,6 @@ def check_trades():
                             NASDAQ_FINISHED["expired"] += 1
                             send_telegram(chat_id, f"⏰ انتهت مدة فرصة الناسداك 📊\n\nالدخول: {entry}\nالسعر عند الانتهاء: {round(price,2)}\nالنتيجة: {round(pnl,2)}% (ما وصل لا هدف ولا وقف)")
                             NASDAQ_TRADE.clear()
-            # ===== متابعة الأسهم =====
             if ACTIVE_TRADES:
                 now = datetime.now(timezone(timedelta(hours=3)))
                 for sym in list(ACTIVE_TRADES.keys()):
@@ -477,11 +475,9 @@ def auto_scan_loop():
             time.sleep(30 * 60)
             if LAST_CHAT_ID and is_market_time():
                 print("AUTO SCAN running...")
-                # الناسداك لحاله أولا
                 result_nasdaq = scan_nasdaq(chat_id=LAST_CHAT_ID)
                 if result_nasdaq and result_nasdaq not in ["CLOSED", "API_FAIL"]:
                     send_telegram(LAST_CHAT_ID, result_nasdaq)
-                # بعدها الأسهم
                 result = scan_market(chat_id=LAST_CHAT_ID)
                 if result and result not in ["CLOSED", "API_FAIL"]:
                     send_telegram(LAST_CHAT_ID, result)
