@@ -30,9 +30,8 @@ ACTIVE_TRADES = {}
 FINISHED_COUNT = {"win": 0, "loss": 0, "expired": 0}
 DAILY_SENT = {"date": "", "sent": 0}
 
-# ===== الناسداك لحاله - 3 فرص في اليوم =====
 NASDAQ_TRADES = {}
-NASDAQ_DAILY = {"date": "", "sent": 0}
+NASDAQ_DAILY = {"date": "", "long_sent": 0, "short_sent": 0, "last_sent_time": None, "last_entry": 0, "last_type": ""}
 NASDAQ_FINISHED = {"win": 0, "loss": 0, "expired": 0}
 
 def send_telegram(chat_id, text):
@@ -149,6 +148,67 @@ def get_intraday(symbol):
         print(f"intraday marketdata fail {symbol}: {e}")
     return {}
 
+# ===== دعم ومقاومة الناسداك من آخر 3 أيام + اليوم =====
+def get_nasdaq_levels(price):
+    try:
+        # 1. قيعان وقمم آخر 3 أيام (يومي)
+        h_daily = yf.Ticker("^NDX").history(period="5d", interval="1d")
+        daily_lows = []
+        daily_highs = []
+        if not h_daily.empty:
+            # آخر 3 أيام فقط، بدون اليوم لو كان موجود
+            # ناخذ آخر 4 شموع ونستبعد آخر واحدة لو كانت اليوم
+            lows_all = [float(v) for v in h_daily["Low"].tolist() if v is not None]
+            highs_all = [float(v) for v in h_daily["High"].tolist() if v is not None]
+            # آخر 3 أيام مكتملة
+            daily_lows = lows_all[-4:-1] if len(lows_all) >= 4 else lows_all[:-1]
+            daily_highs = highs_all[-4:-1] if len(highs_all) >= 4 else highs_all[:-1]
+        # 2. شمعات اليوم كل 5 دقايق
+        intra = get_intraday("^NDX")
+        lows_today = intra.get("l", []) if intra else []
+        highs_today = intra.get("h", []) if intra else []
+        # 3. نجمع كل المستويات
+        all_lows = daily_lows + lows_today
+        all_highs = daily_highs + highs_today
+        if not all_lows or not all_highs:
+            return None
+        # الدعم = أقرب قاع تحت السعر أو قريب منه
+        # ندور على أعلى قاع أقل من السعر أو فوقه بـ 0.5% كحد أقصى
+        support_candidates = [l for l in all_lows if l <= price * 1.005]
+        if support_candidates:
+            support = max(support_candidates)
+        else:
+            support = min(all_lows)
+        # المقاومة = أقرب قمة فوق السعر أو قريبة منه
+        res_candidates = [h for h in all_highs if h >= price * 0.995]
+        if res_candidates:
+            resistance = min(res_candidates)
+        else:
+            resistance = max(all_highs)
+        if support <= 0 or resistance <= 0 or resistance <= support:
+            return None
+        # كم مرة لمس الدعم والمقاومة اليوم + آخر 3 أيام؟
+        # نحسب اللمسات من شمعات اليوم (أدق) + قيعان الأيام الماضية
+        touches_support = 0
+        touches_res = 0
+        for l in lows_today:
+            if abs(l - support) / support <= 0.003:
+                touches_support += 1
+        for l in daily_lows:
+            if abs(l - support) / support <= 0.003:
+                touches_support += 1
+        for h in highs_today:
+            if abs(h - resistance) / resistance <= 0.003:
+                touches_res += 1
+        for h in daily_highs:
+            if abs(h - resistance) / resistance <= 0.003:
+                touches_res += 1
+        print(f"NASDAQ LEVELS 3D: price {price} support {support} touches {touches_support} (daily {daily_lows}) resistance {resistance} touches {touches_res} (daily {daily_highs})")
+        return {"support": support, "resistance": resistance, "touches_support": touches_support, "touches_res": touches_res, "daily_lows": daily_lows, "daily_highs": daily_highs}
+    except Exception as e:
+        print(f"nasdaq levels fail: {e}")
+        return None
+
 def calc_vol_ratio(vols):
     if not vols or len(vols) < 2:
         return 1.0
@@ -200,48 +260,91 @@ def register_trade(sym, price, target1, target2, stop, typ, chat_id):
     print(f"TRACKING {sym} entry {price} TP1 {target1} TP2 {target2} stop {stop}")
     return True
 
-# ===== فحص الناسداك لحاله - 3 فرص في اليوم - أهداف جديدة =====
-def scan_nasdaq(chat_id=0):
+# ===== فحص الناسداك - دعم ومقاومة 3 أيام =====
+def scan_nasdaq(chat_id=0, force=False):
     if not is_market_time():
         return "CLOSED"
     saudi_now = datetime.now(timezone(timedelta(hours=3)))
     today_str = saudi_now.strftime('%Y-%m-%d')
     if NASDAQ_DAILY["date"] != today_str:
         NASDAQ_DAILY["date"] = today_str
-        NASDAQ_DAILY["sent"] = 0
-    if NASDAQ_DAILY["sent"] >= 3:
-        return None
-    # ما فيه شرط يمنعه لو فيه فرصة قديمة - يرسل 3 كل يوم مستقلة
+        NASDAQ_DAILY["long_sent"] = 0
+        NASDAQ_DAILY["short_sent"] = 0
+        NASDAQ_DAILY["last_sent_time"] = None
+        NASDAQ_DAILY["last_entry"] = 0
+        NASDAQ_DAILY["last_type"] = ""
+    if not force and NASDAQ_DAILY["last_sent_time"] is not None:
+        mins_since = (saudi_now - NASDAQ_DAILY["last_sent_time"]).total_seconds() / 60
+        if mins_since < 60:
+            return None
     q = get_quote("^NDX")
     price = q.get("c", 0)
     prev = q.get("pc", 0)
     if price == 0 or prev == 0:
         return "API_FAIL"
-    change = (price - prev) / prev * 100
-    if change <= 0.3:
+    levels = get_nasdaq_levels(price)
+    if not levels:
         return None
-    # الأهداف الجديدة
-    target1 = round(price * 1.005, 2)  # +0.5%
-    target2 = round(price * 1.015, 2)  # +1.5%
-    target3 = round(price * 1.02, 2)   # +2%
-    stop = round(price * 0.99, 2)      # -1%
-    # كل فرصة لها رقم لحالها عشان ما تلغي اللي قبلها
-    trade_id = f"NDX_{NASDAQ_DAILY['sent']+1}_{saudi_now.strftime('%H%M')}"
-    NASDAQ_TRADES[trade_id] = {
-        "entry": price, "target1": target1, "target2": target2, "target3": target3, "stop": stop,
-        "type": "ناسداك 📊",
-        "start": datetime.now(timezone(timedelta(hours=3))),
-        "expiry": get_expiry("nasdaq"), "chat_id": chat_id, "stage": 0
-    }
-    NASDAQ_DAILY["sent"] += 1
-    print(f"TRACKING NASDAQ {trade_id} entry {price} TP1 {target1} TP2 {target2} TP3 {target3} stop {stop}")
-    # حساب النقاط
-    p1 = round(target1 - price, 2)
-    p2 = round(target2 - price, 2)
-    p3 = round(target3 - price, 2)
-    pstop = round(price - stop, 2)
-    msg = f"📊 فرصة الناسداك {NASDAQ_DAILY['sent']}/3 - مو من الـ 10 فرص:\n\n🔥 الناسداك قوي\nالدخول: {round(price,2)}\nالتغير اليوم: +{round(change,2)}%\n🎯 هدف أول: {target1} (+0.5% = +{p1} نقطة)\n🎯 هدف ثاني: {target2} (+1.5% = +{p2} نقطة)\n🎯 هدف ثالث: {target3} (+2% = +{p3} نقطة)\n🛑 الوقف: {stop} (-1% = -{pstop} نقطة)\n⏳ المدة: 48 ساعة\n\n📌 هذي مو فرصة سهم، هذي إشارة اتجاه. تابع عقود NQ على هذي الأرقام.\n📌 عند الهدف الأول (+0.5%): نبيع ثلث ونحرك الوقف لسعر الدخول\n📌 عند الهدف الثاني (+1.5%): نبيع ثلث ثاني ونحرك الوقف للهدف الأول"
-    return msg
+    support = levels["support"]
+    resistance = levels["resistance"]
+    touches_support = levels["touches_support"]
+    touches_res = levels["touches_res"]
+    dist_support = (price - support) / support * 100
+    dist_res = (resistance - price) / resistance * 100
+    print(f"NASDAQ price {price} support {support} ({touches_support} touches, {round(dist_support,2)}% above) resistance {resistance} ({touches_res} touches, {round(dist_res,2)}% below)")
+
+    # ===== 1. قبل الطلوع - ارتداد من دعم 3 أيام =====
+    if NASDAQ_DAILY["long_sent"] < 3:
+        if touches_support >= 2 and 0 <= dist_support <= 0.3:
+            if not (not force and NASDAQ_DAILY["last_type"] == "long" and NASDAQ_DAILY["last_entry"] > 0 and abs(price - NASDAQ_DAILY["last_entry"]) / NASDAQ_DAILY["last_entry"] * 100 < 0.3):
+                target1 = round(price * 1.005, 2)
+                target2 = round(price * 1.015, 2)
+                target3 = round(price * 1.02, 2)
+                stop = round(price * 0.99, 2)
+                trade_id = f"NDX_LONG_{NASDAQ_DAILY['long_sent']+1}_{saudi_now.strftime('%H%M')}"
+                NASDAQ_TRADES[trade_id] = {
+                    "entry": price, "target1": target1, "target2": target2, "target3": target3, "stop": stop,
+                    "type": "ناسداك صعود 🟢", "direction": "long",
+                    "start": datetime.now(timezone(timedelta(hours=3))),
+                    "expiry": get_expiry("nasdaq"), "chat_id": chat_id, "stage": 0
+                }
+                NASDAQ_DAILY["long_sent"] += 1
+                NASDAQ_DAILY["last_sent_time"] = saudi_now
+                NASDAQ_DAILY["last_entry"] = price
+                NASDAQ_DAILY["last_type"] = "long"
+                print(f"TRACKING NASDAQ LONG {trade_id} entry {price} support {support} (3D)")
+                p1 = round(target1 - price, 2)
+                p2 = round(target2 - price, 2)
+                p3 = round(target3 - price, 2)
+                pstop = round(price - stop, 2)
+                return f"🟢 فرصة ناسداك قبل الطلوع {NASDAQ_DAILY['long_sent']}/3 - ارتداد من دعم 3 أيام:\n\n🔥 الناسداك لمس دعم قوي وبدأ يرتد\nالدخول: {round(price,2)} (قبل الطلوع)\nالدعم: {round(support,2)} | لمسه: {touches_support} مرات (آخر 3 أيام + اليوم) | فوقه: {round(dist_support,2)}%\nالمقاومة: {round(resistance,2)}\n🎯 هدف أول: {target1} (+0.5% = +{p1} نقطة)\n🎯 هدف ثاني: {target2} (+1.5% = +{p2} نقطة)\n🎯 هدف ثالث: {target3} (+2% = +{p3} نقطة)\n🛑 الوقف: {stop} (-1% = -{pstop} نقطة)\n⏳ المدة: 48 ساعة\n\n📌 ادخل الحين على القاع، قبل ما يطلع\n📌 عند الهدف الأول (+0.5%): نبيع ثلث ونحرك الوقف لسعر الدخول\n📌 عند الهدف الثاني (+1.5%): نبيع ثلث ثاني ونحرك الوقف للهدف الأول"
+
+    # ===== 2. قبل النزول - فشل عند مقاومة 3 أيام =====
+    if NASDAQ_DAILY["short_sent"] < 3:
+        if touches_res >= 2 and 0 <= dist_res <= 0.3:
+            if not (not force and NASDAQ_DAILY["last_type"] == "short" and NASDAQ_DAILY["last_entry"] > 0 and abs(price - NASDAQ_DAILY["last_entry"]) / NASDAQ_DAILY["last_entry"] * 100 < 0.3):
+                target1 = round(price * 0.995, 2)
+                target2 = round(price * 0.985, 2)
+                target3 = round(price * 0.98, 2)
+                stop = round(price * 1.01, 2)
+                trade_id = f"NDX_SHORT_{NASDAQ_DAILY['short_sent']+1}_{saudi_now.strftime('%H%M')}"
+                NASDAQ_TRADES[trade_id] = {
+                    "entry": price, "target1": target1, "target2": target2, "target3": target3, "stop": stop,
+                    "type": "ناسداك نزول 🔴", "direction": "short",
+                    "start": datetime.now(timezone(timedelta(hours=3))),
+                    "expiry": get_expiry("nasdaq"), "chat_id": chat_id, "stage": 0
+                }
+                NASDAQ_DAILY["short_sent"] += 1
+                NASDAQ_DAILY["last_sent_time"] = saudi_now
+                NASDAQ_DAILY["last_entry"] = price
+                NASDAQ_DAILY["last_type"] = "short"
+                print(f"TRACKING NASDAQ SHORT {trade_id} entry {price} resistance {resistance} (3D)")
+                p1 = round(price - target1, 2)
+                p2 = round(price - target2, 2)
+                p3 = round(price - target3, 2)
+                pstop = round(stop - price, 2)
+                return f"🔴 تنبيه ناسداك قبل النزول {NASDAQ_DAILY['short_sent']}/3 - فشل عند مقاومة 3 أيام:\n\n⚠️ الناسداك وصل مقاومة قوية وما قدر يكسرها وبدأ ينزل\nالدخول (شورت / بيع): {round(price,2)} (قبل النزول)\nالمقاومة: {round(resistance,2)} | لمسها: {touches_res} مرات (آخر 3 أيام + اليوم) | تحتها: {round(dist_res,2)}%\nالدعم: {round(support,2)}\n🎯 هدف أول نزول: {target1} (-0.5% = -{p1} نقطة)\n🎯 هدف ثاني نزول: {target2} (-1.5% = -{p2} نقطة)\n🎯 هدف ثالث نزول: {target3} (-2% = -{p3} نقطة)\n🛑 الوقف: {stop} (+1% = +{pstop} نقطة)\n⏳ المدة: 48 ساعة\n\n📌 لا تدخل صعود الحين، المقاومة صدته\n📌 لو انت داخل صعود، انتبه، ممكن ينزل\n📌 عند الهدف الأول (-0.5%): نبيع ثلث ونحرك الوقف لسعر الدخول"
+    return None
 
 def debug_scan(chat_id):
     lines = []
@@ -305,7 +408,6 @@ def scan_market(chat_id=0):
         DAILY_SENT["sent"] = 0
     if DAILY_SENT["sent"] >= 10:
         return None
-    # تم حذف: if ACTIVE_TRADES: return None - يرسل 10 كل يوم حتى لو فيه قديمة
     remaining = 10 - DAILY_SENT["sent"]
     max_strong = min(5, remaining)
     max_medium = min(2, remaining)
@@ -407,7 +509,6 @@ def scan_market(chat_id=0):
 def check_trades():
     while True:
         try:
-            # ===== متابعة الناسداك - 3 فرص مستقلة =====
             if NASDAQ_TRADES:
                 now = datetime.now(timezone(timedelta(hours=3)))
                 for tid in list(NASDAQ_TRADES.keys()):
@@ -418,36 +519,66 @@ def check_trades():
                     if price == 0:
                         continue
                     entry = t["entry"]
-                    pnl = (price - entry) / entry * 100
+                    direction = t.get("direction", "long")
                     mins = int((now - t["start"]).total_seconds() / 60)
-                    if price >= t["target3"]:
-                        NASDAQ_FINISHED["win"] += 1
-                        send_telegram(chat_id, f"✅✅ نجحت فرصة الناسداك كاملة 📊 {tid}\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅\nهدف ثاني: {t['target2']} ✅\nهدف ثالث: {t['target3']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح الكلي: +{round(pnl,2)}%\nالمدة: {mins} دقيقة")
-                        del NASDAQ_TRADES[tid]
-                    elif price >= t["target2"] and t["stage"] == 1:
-                        t["stage"] = 2
-                        t["stop"] = t["target1"]
-                        send_telegram(chat_id, f"🎯 وصل الهدف الثاني للناسداك 📊 {tid}\n\nالدخول: {entry}\nهدف ثاني: {t['target2']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا ثلث ثاني\n✅ حركت الوقف للهدف الأول {t['target1']}\n🎯 نكمل للهدف الثالث: {t['target3']} (+2%)")
-                    elif price >= t["target1"] and t["stage"] == 0:
-                        t["stage"] = 1
-                        t["stop"] = entry
-                        send_telegram(chat_id, f"🎯 وصل الهدف الأول للناسداك 📊 {tid}\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا ثلث\n✅ حركت الوقف لسعر الدخول {entry}\n🎯 نكمل للهدف الثاني: {t['target2']} (+1.5%)")
-                    elif price <= t["stop"]:
-                        if t["stage"] == 2:
+                    if direction == "long":
+                        pnl = (price - entry) / entry * 100
+                        if price >= t["target3"]:
                             NASDAQ_FINISHED["win"] += 1
-                            send_telegram(chat_id, f"⚖️ خرجنا بربح من الناسداك 📊 {tid}\n\nالدخول: {entry}\nوصل الهدف الأول والثاني ✅ وبعنا ثلثين\nرجع للهدف الأول {t['target1']} وخرجنا من الثلث الأخير بربح")
-                        elif t["stage"] == 1:
+                            send_telegram(chat_id, f"✅✅ نجحت فرصة الناسداك كاملة 📊 {tid}\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅\nهدف ثاني: {t['target2']} ✅\nهدف ثالث: {t['target3']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح الكلي: +{round(pnl,2)}%\nالمدة: {mins} دقيقة")
+                            del NASDAQ_TRADES[tid]
+                        elif price >= t["target2"] and t["stage"] == 1:
+                            t["stage"] = 2
+                            t["stop"] = t["target1"]
+                            send_telegram(chat_id, f"🎯 وصل الهدف الثاني للناسداك 📊 {tid}\n\nالدخول: {entry}\nهدف ثاني: {t['target2']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا ثلث ثاني\n✅ حركت الوقف للهدف الأول {t['target1']}\n🎯 نكمل للهدف الثالث: {t['target3']} (+2%)")
+                        elif price >= t["target1"] and t["stage"] == 0:
+                            t["stage"] = 1
+                            t["stop"] = entry
+                            send_telegram(chat_id, f"🎯 وصل الهدف الأول للناسداك 📊 {tid}\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا ثلث\n✅ حركت الوقف لسعر الدخول {entry}\n🎯 نكمل للهدف الثاني: {t['target2']} (+1.5%)")
+                        elif price <= t["stop"]:
+                            if t["stage"] == 2:
+                                NASDAQ_FINISHED["win"] += 1
+                                send_telegram(chat_id, f"⚖️ خرجنا بربح من الناسداك 📊 {tid}\n\nالدخول: {entry}\nوصل الهدف الأول والثاني ✅ وبعنا ثلثين\nرجع للهدف الأول {t['target1']} وخرجنا من الثلث الأخير بربح")
+                            elif t["stage"] == 1:
+                                NASDAQ_FINISHED["win"] += 1
+                                send_telegram(chat_id, f"⚖️ خرجنا متعادل من الناسداك 📊 {tid}\n\nالدخول: {entry}\nوصل الهدف الأول {t['target1']} ✅ وبعنا ثلث\nرجع لسعر الدخول {entry} وخرجنا بدون خسارة")
+                            else:
+                                NASDAQ_FINISHED["loss"] += 1
+                                send_telegram(chat_id, f"🛑 ضرب الوقف للناسداك 📊 {tid}\n\nالدخول: {entry}\nالوقف: {t['stop']} 🛑 ضرب\nالسعر الآن: {round(price,2)}\nالخسارة: {round(pnl,2)}%")
+                            del NASDAQ_TRADES[tid]
+                        elif now >= t["expiry"]:
+                            NASDAQ_FINISHED["expired"] += 1
+                            send_telegram(chat_id, f"⏰ انتهت مدة فرصة الناسداك 📊 {tid}\n\nالدخول: {entry}\nالسعر عند الانتهاء: {round(price,2)}\nالنتيجة: {round(pnl,2)}% (ما وصل لا هدف ولا وقف)")
+                            del NASDAQ_TRADES[tid]
+                    else:
+                        pnl = (entry - price) / entry * 100
+                        if price <= t["target3"]:
                             NASDAQ_FINISHED["win"] += 1
-                            send_telegram(chat_id, f"⚖️ خرجنا متعادل من الناسداك 📊 {tid}\n\nالدخول: {entry}\nوصل الهدف الأول {t['target1']} ✅ وبعنا ثلث\nرجع لسعر الدخول {entry} وخرجنا بدون خسارة")
-                        else:
-                            NASDAQ_FINISHED["loss"] += 1
-                            send_telegram(chat_id, f"🛑 ضرب الوقف للناسداك 📊 {tid}\n\nالدخول: {entry}\nالوقف: {t['stop']} 🛑 ضرب\nالسعر الآن: {round(price,2)}\nالخسارة: {round(pnl,2)}%")
-                        del NASDAQ_TRADES[tid]
-                    elif now >= t["expiry"]:
-                        NASDAQ_FINISHED["expired"] += 1
-                        send_telegram(chat_id, f"⏰ انتهت مدة فرصة الناسداك 📊 {tid}\n\nالدخول: {entry}\nالسعر عند الانتهاء: {round(price,2)}\nالنتيجة: {round(pnl,2)}% (ما وصل لا هدف ولا وقف)")
-                        del NASDAQ_TRADES[tid]
-            # ===== متابعة الأسهم =====
+                            send_telegram(chat_id, f"✅✅ نجح تنبيه النزول كامل 📊 {tid}\n\nالدخول (شورت): {entry}\nهدف أول نزول: {t['target1']} ✅\nهدف ثاني نزول: {t['target2']} ✅\nهدف ثالث نزول: {t['target3']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح الكلي: +{round(pnl,2)}%\nالمدة: {mins} دقيقة")
+                            del NASDAQ_TRADES[tid]
+                        elif price <= t["target2"] and t["stage"] == 1:
+                            t["stage"] = 2
+                            t["stop"] = t["target1"]
+                            send_telegram(chat_id, f"🎯 وصل الهدف الثاني نزول 📊 {tid}\n\nالدخول: {entry}\nهدف ثاني: {t['target2']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا ثلث ثاني\n✅ حركت الوقف للهدف الأول {t['target1']}\n🎯 نكمل للهدف الثالث: {t['target3']} (-2%)")
+                        elif price <= t["target1"] and t["stage"] == 0:
+                            t["stage"] = 1
+                            t["stop"] = entry
+                            send_telegram(chat_id, f"🎯 وصل الهدف الأول نزول 📊 {tid}\n\nالدخول: {entry}\nهدف أول: {t['target1']} ✅ وصل له\nالسعر الآن: {round(price,2)}\nالربح: +{round(pnl,2)}%\n\n✅ بعنا ثلث\n✅ حركت الوقف لسعر الدخول {entry}\n🎯 نكمل للهدف الثاني: {t['target2']} (-1.5%)")
+                        elif price >= t["stop"]:
+                            if t["stage"] == 2:
+                                NASDAQ_FINISHED["win"] += 1
+                                send_telegram(chat_id, f"⚖️ خرجنا بربح من تنبيه النزول 📊 {tid}\n\nالدخول: {entry}\nوصل الهدف الأول والثاني ✅ وبعنا ثلثين\nرجع للهدف الأول {t['target1']} وخرجنا من الثلث الأخير بربح")
+                            elif t["stage"] == 1:
+                                NASDAQ_FINISHED["win"] += 1
+                                send_telegram(chat_id, f"⚖️ خرجنا متعادل من تنبيه النزول 📊 {tid}\n\nالدخول: {entry}\nوصل الهدف الأول {t['target1']} ✅ وبعنا ثلث\nرجع لسعر الدخول {entry} وخرجنا بدون خسارة")
+                            else:
+                                NASDAQ_FINISHED["loss"] += 1
+                                send_telegram(chat_id, f"🛑 ضرب الوقف لتنبيه النزول 📊 {tid}\n\nالدخول: {entry}\nالوقف: {t['stop']} 🛑 ضرب - يعني كسر المقاومة وطلع\nالسعر الآن: {round(price,2)}\nالخسارة: {round(pnl,2)}%")
+                            del NASDAQ_TRADES[tid]
+                        elif now >= t["expiry"]:
+                            NASDAQ_FINISHED["expired"] += 1
+                            send_telegram(chat_id, f"⏰ انتهت مدة تنبيه النزول 📊 {tid}\n\nالدخول: {entry}\nالسعر عند الانتهاء: {round(price,2)}\nالنتيجة: {round(pnl,2)}% (ما وصل لا هدف ولا وقف)")
+                            del NASDAQ_TRADES[tid]
             if ACTIVE_TRADES:
                 now = datetime.now(timezone(timedelta(hours=3)))
                 for sym in list(ACTIVE_TRADES.keys()):
@@ -485,14 +616,20 @@ def check_trades():
         time.sleep(60)
 
 def auto_scan_loop():
+    counter = 0
     while True:
         try:
-            time.sleep(30 * 60)
-            if LAST_CHAT_ID and is_market_time():
+            time.sleep(5 * 60)
+            if not LAST_CHAT_ID or not is_market_time():
+                continue
+            print("AUTO NASDAQ SCAN running...")
+            result_nasdaq = scan_nasdaq(chat_id=LAST_CHAT_ID)
+            if result_nasdaq and result_nasdaq not in ["CLOSED", "API_FAIL"]:
+                send_telegram(LAST_CHAT_ID, result_nasdaq)
+            counter += 1
+            if counter >= 6:
+                counter = 0
                 print("AUTO SCAN running...")
-                result_nasdaq = scan_nasdaq(chat_id=LAST_CHAT_ID)
-                if result_nasdaq and result_nasdaq not in ["CLOSED", "API_FAIL"]:
-                    send_telegram(LAST_CHAT_ID, result_nasdaq)
                 result = scan_market(chat_id=LAST_CHAT_ID)
                 if result and result not in ["CLOSED", "API_FAIL"]:
                     send_telegram(LAST_CHAT_ID, result)
@@ -517,7 +654,7 @@ def poll_telegram():
                     if LAST_CHAT_ID != chat:
                         LAST_CHAT_ID = chat
                     if text == "/start":
-                        send_telegram(chat, "✅ البوت شغال\nيفحص كل 30 دقيقة - 10 في اليوم: قوية 5 / متوسطة 2 / ارتداد 3\nهدف أول 10% / هدف ثاني 20% / وقف 3%\n+ 3 فرص ناسداك في اليوم: هدف 0.5% / 1.5% / 2% / وقف 1%\nارسل /scan عشان تفحص الحين\nارسل /debug عشان تشخيص\nارسل /status عشان SPY و QQQ\nارسل /active عشان تشوف الفرص اللي يتابعها الحين\nارسل /nasdaq عشان تفحص الناسداك لحاله")
+                        send_telegram(chat, "✅ البوت شغال\nيفحص كل 30 دقيقة - 10 في اليوم: قوية 5 / متوسطة 2 / ارتداد 3\nهدف أول 10% / هدف ثاني 20% / وقف 3%\n+ ناسداك: 3 صعود قبل الطلوع + 3 نزول قبل النزول - دعم ومقاومة 3 أيام\nارسل /scan عشان تفحص الحين\nارسل /debug عشان تشخيص\nارسل /status عشان SPY و QQQ\nارسل /active عشان تشوف الفرص اللي يتابعها الحين\nارسل /nasdaq عشان تفحص الناسداك لحاله")
                     elif text == "/status":
                         q_spy = get_quote("SPY")
                         q_qqq = get_quote("QQQ")
@@ -530,13 +667,13 @@ def poll_telegram():
                             send_telegram(chat, f"📊 الأسعار (مباشر - {src}):\nSPY: ${spy}\nQQQ: ${qqq}")
                     elif text == "/nasdaq":
                         send_telegram(chat, "📊 جاري فحص الناسداك...")
-                        result = scan_nasdaq(chat_id=chat)
+                        result = scan_nasdaq(chat_id=chat, force=True)
                         if result == "CLOSED":
                             send_telegram(chat, "⏰ السوق مقفل الحين")
                         elif result == "API_FAIL":
                             send_telegram(chat, "❌ ما وصل سعر الناسداك")
                         elif result is None:
-                            send_telegram(chat, "📊 ما فيه فرصة ناسداك جديدة الحين - يا إما نازل، يا إما أرسلنا 3 اليوم")
+                            send_telegram(chat, "📊 ما فيه فرصة ناسداك جديدة الحين - لا ارتداد من دعم 3 أيام ولا فشل عند مقاومة 3 أيام")
                         else:
                             send_telegram(chat, result)
                     elif text == "/active":
@@ -547,8 +684,11 @@ def poll_telegram():
                             for tid, t in NASDAQ_TRADES.items():
                                 q = get_quote("^NDX")
                                 cur = q.get("c", 0)
-                                pnl = (cur - t["entry"]) / t["entry"] * 100 if cur else 0
-                                m += f"📊 الناسداك {tid}\nدخول: {t['entry']} | الآن: {round(cur,2)} ({round(pnl,2)}%)\nهدف1: {t['target1']} | هدف2: {t['target2']} | هدف3: {t['target3']} | وقف: {t['stop']}\n⏳ تنتهي: {t['expiry'].strftime('%d/%m %H:%M')}\n\n"
+                                if t.get("direction", "long") == "long":
+                                    pnl = (cur - t["entry"]) / t["entry"] * 100 if cur else 0
+                                else:
+                                    pnl = (t["entry"] - cur) / t["entry"] * 100 if cur else 0
+                                m += f"📊 الناسداك {tid} {t['type']}\nدخول: {t['entry']} | الآن: {round(cur,2)} ({round(pnl,2)}%)\nهدف1: {t['target1']} | هدف2: {t['target2']} | هدف3: {t['target3']} | وقف: {t['stop']}\n⏳ تنتهي: {t['expiry'].strftime('%d/%m %H:%M')}\n\n"
                             for sym, t in ACTIVE_TRADES.items():
                                 q = get_quote(sym)
                                 cur = q.get("c", 0)
@@ -561,7 +701,7 @@ def poll_telegram():
                         send_telegram(chat, debug_scan(chat))
                     elif text == "/scan":
                         send_telegram(chat, "🔍 جاري فحص الناسداك + 40 شركة...")
-                        result_n = scan_nasdaq(chat_id=chat)
+                        result_n = scan_nasdaq(chat_id=chat, force=True)
                         if result_n == "CLOSED":
                             send_telegram(chat, "⏰ السوق مقفل الحين")
                         elif result_n and result_n not in ["CLOSED", "API_FAIL"]:
